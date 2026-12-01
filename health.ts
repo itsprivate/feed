@@ -83,15 +83,44 @@ export function sanitizeUrlForReport(rawUrl: string): string {
   }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function sanitizeErrorForReport(err: unknown): string {
   const raw = err instanceof Error
     ? err.cause instanceof Error
       ? `${err.message}: ${err.cause.message}`
       : err.message
     : String(err);
-  return raw
+  let sanitized = raw
     .replace(/https?:\/\/[^\s"'<>]+/g, (m) => sanitizeUrlForReport(m))
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer ***")
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer ***");
+  const proxyBase = (Deno.env.get("FETCH_PROXY_URL") ?? "").trim();
+  if (proxyBase) {
+    try {
+      const parsed = new URL(proxyBase);
+      const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+      const tokens = Array.from(
+        new Set(
+          [
+            trimmedPath ? `${parsed.origin}${trimmedPath}` : "",
+            parsed.host,
+            parsed.hostname,
+          ].filter(Boolean),
+        ),
+      ).sort((a, b) => b.length - a.length);
+      for (const token of tokens) {
+        sanitized = sanitized.replace(
+          new RegExp(escapeRegExp(token), "gi"),
+          "[redacted-proxy]",
+        );
+      }
+    } catch {
+      // ignore invalid proxy URL
+    }
+  }
+  return sanitized
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 300);

@@ -108,6 +108,7 @@ jobs:
           ALL: ${{ github.event_name=='push' && '1' ||  github.event.inputs.force_all }}
           SITE: ${{ github.event.inputs.site }}
           GOOGLE_COOKIE: ${{secrets.GOOGLE_COOKIE}}
+          FETCH_PROXY_URL: ${{secrets.FETCH_PROXY_URL}}
       - name: upload files
         run: make prod-upload
         env:

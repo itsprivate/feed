@@ -46,9 +46,200 @@ enum Day {
   Fri,
   Sat,
 }
-export async function request(url: string, init: RequestInit = {}) {
+const RETRYABLE_HTTP_STATUSES = new Set([429, 503]);
+const REDIRECT_HTTP_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_PROXY_REDIRECTS = 5;
+const DEFAULT_DIRECT_RETRY_DELAYS_MS = [2000, 5000];
+const DEFAULT_PROXY_RETRY_DELAY_MS = 2000;
+const MAX_RETRY_AFTER_MS = 15000;
+
+export interface RequestOptions {
+  fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  proxyBaseUrl?: string;
+  allowProxyFallback?: boolean;
+  timeoutMs?: number;
+  directRetryDelaysMs?: number[];
+  proxyRetryDelayMs?: number;
+  googleCookie?: string;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function stripQueryForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split("?")[0];
+  }
+}
+
+export function buildProxyUrl(targetUrl: string, proxyBaseUrl: string): string {
+  const normalizedBase = proxyBaseUrl.trim().replace(/\/+$/, "");
+  const target = new URL(targetUrl);
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new Error(`Unsupported protocol for proxy: ${target.protocol}`);
+  }
+  const scheme = target.protocol.slice(0, -1);
+  return `${normalizedBase}/${scheme}/${target.host}${target.pathname}${target.search}`;
+}
+
+export function parseRetryAfterMs(
+  value: string | null,
+  maxMs = MAX_RETRY_AFTER_MS,
+): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(seconds * 1000, maxMs);
+    }
+    return null;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isNaN(dateMs)) return null;
+  const delta = dateMs - Date.now();
+  return Math.min(Math.max(0, delta), maxMs);
+}
+
+function canUseFetchProxy(targetUrl: string, proxyBaseUrl: string): boolean {
+  const trimmed = proxyBaseUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const target = new URL(targetUrl);
+    const proxy = new URL(trimmed);
+    if (proxy.protocol !== "http:" && proxy.protocol !== "https:") {
+      return false;
+    }
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      return false;
+    }
+    if (target.origin === proxy.origin) {
+      return false;
+    }
+    const host = target.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+): Promise<Response> {
   const c = new AbortController();
-  const id = setTimeout(() => c.abort(), 30000);
+  const id = setTimeout(() => c.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, {
+      ...init,
+      signal: c.signal,
+    });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+async function fetchViaProxy(
+  targetUrl: string,
+  proxyBaseUrl: string,
+  init: RequestInit,
+  headers: Headers,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+): Promise<Response> {
+  let currentTarget = targetUrl;
+  let currentHeaders = new Headers(headers);
+  for (let redirects = 0; redirects <= MAX_PROXY_REDIRECTS; redirects++) {
+    const proxiedUrl = buildProxyUrl(currentTarget, proxyBaseUrl);
+    let response: Response;
+    try {
+      response = await fetchWithTimeout(
+        proxiedUrl,
+        {
+          ...init,
+          headers: currentHeaders,
+          redirect: "manual",
+        },
+        fetchFn,
+        timeoutMs,
+      );
+    } catch (err) {
+      // Never leak the configured proxy URL/host in error messages or logs.
+      const reason = err instanceof Error ? err.name : "Error";
+      throw new Error(`Proxy fetch failed (${reason}): ${targetUrl}`);
+    }
+
+    if (REDIRECT_HTTP_STATUSES.has(response.status)) {
+      const location = response.headers.get("location");
+      if (location) {
+        await response.body?.cancel().catch(() => {});
+        if (redirects >= MAX_PROXY_REDIRECTS) {
+          throw new Error(`Request failed: ${targetUrl}, too many redirects`);
+        }
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentTarget);
+        } catch {
+          throw new Error(`Request failed: ${targetUrl}, invalid redirect`);
+        }
+        if (!canUseFetchProxy(nextUrl.toString(), proxyBaseUrl)) {
+          throw new Error(`Request failed: ${targetUrl}, blocked redirect`);
+        }
+        const currentOrigin = new URL(currentTarget).origin;
+        if (nextUrl.origin !== currentOrigin) {
+          currentHeaders = new Headers(currentHeaders);
+          currentHeaders.delete("authorization");
+          currentHeaders.delete("cookie");
+        }
+        currentTarget = nextUrl.toString();
+        continue;
+      }
+    }
+    // Mask proxied Response.url so callers reading response.url never observe or persist the proxy host.
+    Object.defineProperty(response, "url", {
+      value: currentTarget,
+      enumerable: true,
+      configurable: true,
+    });
+    return response;
+  }
+  throw new Error(`Request failed: ${targetUrl}, too many redirects`);
+}
+
+export async function requestWithOptions(
+  url: string,
+  init: RequestInit = {},
+  options: RequestOptions = {},
+): Promise<Response> {
+  const fetchFn = options.fetchFn ?? fetch;
+  const sleepFn = options.sleepFn ?? defaultSleep;
+  const timeoutMs = options.timeoutMs ?? 30000;
+  const directRetryDelaysMs = options.directRetryDelaysMs ??
+    DEFAULT_DIRECT_RETRY_DELAYS_MS;
+  const proxyRetryDelayMs = options.proxyRetryDelayMs ??
+    DEFAULT_PROXY_RETRY_DELAY_MS;
+  const proxyBaseUrl = (
+    options.proxyBaseUrl ?? Deno.env.get("FETCH_PROXY_URL") ?? ""
+  ).trim();
+  const allowProxyFallback = options.allowProxyFallback ?? false;
+
   const headers = new Headers(init.headers);
   headers.set(
     "User-Agent",
@@ -60,28 +251,140 @@ export async function request(url: string, init: RequestInit = {}) {
   );
   headers.set("accept-language", "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7");
   headers.set("cache-control", "no-cache");
-  // set cookie if host is news.google.com
+
+  // Only attach GOOGLE_COOKIE for non-RSS news.google.com requests when non-empty;
+  // sending a shared cookie on RSS endpoints increases cross-IP 429 rate-limiting.
   const urlObj = new URL(url);
   const _hostParams = urlObj.searchParams.get("_host");
-  if (urlObj.hostname === "news.google.com" || _hostParams) {
-    const GOOGLE_COOKIE = Deno.env.get("GOOGLE_COOKIE") as string;
-    if (GOOGLE_COOKIE) {
-      console.log("yes, detect GOOGLE_COOKIE");
+  const isGoogleNewsRss = urlObj.hostname === "news.google.com" &&
+    (urlObj.pathname === "/rss" || urlObj.pathname.startsWith("/rss/"));
+  if (
+    (urlObj.hostname === "news.google.com" || _hostParams) && !isGoogleNewsRss
+  ) {
+    const googleCookie = (
+      options.googleCookie ?? Deno.env.get("GOOGLE_COOKIE") ?? ""
+    ).trim();
+    if (googleCookie) {
+      headers.set("cookie", googleCookie);
     }
-    // GOOGLE_COOKIE
-    headers.set("cookie", GOOGLE_COOKIE);
   }
-  const params = {
+
+  const method = (init.method ?? "GET").toUpperCase();
+  const isIdempotent = method === "GET" || method === "HEAD";
+  const baseInit: RequestInit = {
     ...init,
-    signal: c.signal,
     headers,
   };
-  const r = await fetch(url, params);
-  clearTimeout(id);
-  if (!r.ok) {
-    throw new Error(`Request failed: ${url}, ${r.status}`);
+
+  let response = await fetchWithTimeout(url, baseInit, fetchFn, timeoutMs);
+  if (response.ok) {
+    return response;
   }
-  return r;
+
+  let lastStatus = response.status;
+  let retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+  await response.body?.cancel().catch(() => {});
+
+  if (!isIdempotent || !RETRYABLE_HTTP_STATUSES.has(lastStatus)) {
+    throw new Error(`Request failed: ${url}, ${lastStatus}`);
+  }
+
+  // Prefer falling back to the secret-configured HTTP proxy (different egress IP)
+  // for opted-in feed source fetches before spending retries on a rate-limited runner IP.
+  if (allowProxyFallback && canUseFetchProxy(url, proxyBaseUrl)) {
+    log.warn(
+      `Direct fetch got HTTP ${lastStatus} for ${
+        stripQueryForLog(url)
+      }; falling back to configured fetch proxy`,
+    );
+    try {
+      let proxyResponse = await fetchViaProxy(
+        url,
+        proxyBaseUrl,
+        init,
+        headers,
+        fetchFn,
+        timeoutMs,
+      );
+      if (proxyResponse.ok) {
+        return proxyResponse;
+      }
+      const proxyStatus = proxyResponse.status;
+      const proxyRetryAfterMs = parseRetryAfterMs(
+        proxyResponse.headers.get("retry-after"),
+      );
+      await proxyResponse.body?.cancel().catch(() => {});
+
+      if (RETRYABLE_HTTP_STATUSES.has(proxyStatus)) {
+        await sleepFn(proxyRetryAfterMs ?? proxyRetryDelayMs);
+        proxyResponse = await fetchViaProxy(
+          url,
+          proxyBaseUrl,
+          init,
+          headers,
+          fetchFn,
+          timeoutMs,
+        );
+        if (proxyResponse.ok) {
+          return proxyResponse;
+        }
+        lastStatus = proxyResponse.status;
+        await proxyResponse.body?.cancel().catch(() => {});
+        throw new Error(`Request failed: ${url}, ${lastStatus}`);
+      }
+      if (proxyStatus === 502 || proxyStatus === 504) {
+        throw new Error(`Proxy gateway error (${proxyStatus}): ${url}`);
+      }
+      throw new Error(`Request failed: ${url}, ${proxyStatus}`);
+    } catch (proxyErr) {
+      // Only fall through to direct retries if the proxy transport itself errored;
+      // if the proxy returned an upstream HTTP error, surface it directly.
+      if (
+        proxyErr instanceof Error &&
+        proxyErr.message.startsWith("Request failed:")
+      ) {
+        throw proxyErr;
+      }
+      log.warn(
+        `Configured fetch proxy unavailable for ${
+          stripQueryForLog(url)
+        }; retrying direct fetch`,
+      );
+    }
+  }
+
+  // Exponential backoff direct retries when no proxy is configured (or proxy unreachable).
+  for (let i = 0; i < directRetryDelaysMs.length; i++) {
+    const delay = retryAfterMs ?? directRetryDelaysMs[i];
+    log.warn(
+      `Retrying ${
+        stripQueryForLog(url)
+      } after HTTP ${lastStatus} in ${delay}ms (attempt ${i + 2}/${
+        directRetryDelaysMs.length + 1
+      })`,
+    );
+    await sleepFn(delay);
+    response = await fetchWithTimeout(url, baseInit, fetchFn, timeoutMs);
+    if (response.ok) {
+      return response;
+    }
+    lastStatus = response.status;
+    retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+    await response.body?.cancel().catch(() => {});
+    if (!RETRYABLE_HTTP_STATUSES.has(lastStatus)) {
+      throw new Error(`Request failed: ${url}, ${lastStatus}`);
+    }
+  }
+
+  throw new Error(`Request failed: ${url}, ${lastStatus}`);
+}
+
+export async function request(
+  url: string,
+  init: RequestInit = {},
+  options: RequestOptions = {},
+) {
+  return await requestWithOptions(url, init, options);
 }
 
 export const get = (obj: unknown, path: string, defaultValue = undefined) => {

@@ -20,6 +20,7 @@ const IGNORED_RESOURCE_TYPES = new Set([
 export interface ResolveGoogleNewsUrlsOptions {
   concurrency?: number;
   timeoutMs?: number;
+  batchDelayMs?: number;
   cache?: Map<string, string>;
 }
 
@@ -223,8 +224,9 @@ export async function resolveGoogleNewsUrls(
   urls: string[],
   options: ResolveGoogleNewsUrlsOptions = {},
 ): Promise<Map<string, string>> {
-  const concurrency = Math.max(1, options.concurrency ?? 3);
+  const concurrency = Math.max(1, options.concurrency ?? 2);
   const timeoutMs = options.timeoutMs ?? 15000;
+  const batchDelayMs = Math.max(0, options.batchDelayMs ?? 400);
   const cache = options.cache;
   const result = new Map<string, string>();
 
@@ -262,6 +264,9 @@ export async function resolveGoogleNewsUrls(
       `Resolving ${pending.length} Google News URL(s) via Puppeteer (concurrency=${concurrency})`,
     );
     for (let i = 0; i < pending.length; i += concurrency) {
+      if (i > 0 && batchDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
+      }
       const batch = pending.slice(i, i + concurrency);
       const batchResults = await Promise.all(
         batch.map(async (url) => ({

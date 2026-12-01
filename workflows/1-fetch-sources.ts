@@ -70,6 +70,18 @@ export default async function fetchSources(
   const currentRawKeysMap = new Map<string, Map<string, string[]>>();
   const targetSiteIdentifiersMap = new Map<string, string[]>();
   const resolvedGoogleNewsUrlCache = new Map<string, string>();
+  const fetchedTextCache = new Map<string, string>();
+  const fetchTextCached = async (url: string): Promise<string> => {
+    const cached = fetchedTextCache.get(url);
+    if (cached !== undefined) {
+      log.info(`reusing in-run cached response for ${url}`);
+      return cached;
+    }
+    const response = await request(url, {}, { allowProxyFallback: true });
+    const text = await response.text();
+    fetchedTextCache.set(url, text);
+    return text;
+  };
   const now = new Date();
   const statChcedAt = now.toISOString();
   const checkedYear = now.getUTCFullYear();
@@ -366,8 +378,7 @@ export default async function fetchSources(
         sourceType === "phys"
       ) {
         try {
-          const originItemResult = await request(sourceUrl);
-          const xml = await originItemResult.text();
+          const xml = await fetchTextCached(sourceUrl);
           // console.log("xml", xml);
           originalJson = await parseFeed(xml);
           itemsPath = "entries";
@@ -379,9 +390,7 @@ export default async function fetchSources(
         }
       } else if (sourceType === "sitemap") {
         try {
-          const originItemResult = await request(sourceUrl);
-
-          const xml = await originItemResult.text();
+          const xml = await fetchTextCached(sourceUrl);
           originalJson = await parseXml(xml);
           itemsPath = "urlset.url";
         } catch (e) {
@@ -487,7 +496,11 @@ export default async function fetchSources(
         // }
       } else if (sourceType === "blueskylink") {
         try {
-          const originItemResult = await request(sourceUrl);
+          const originItemResult = await request(
+            sourceUrl,
+            {},
+            { allowProxyFallback: true },
+          );
           originalJson = await originItemResult.json();
           itemsPath = "feed";
         } catch (e) {
@@ -564,7 +577,11 @@ export default async function fetchSources(
         }
       } else {
         try {
-          const originItemResult = await request(sourceUrl);
+          const originItemResult = await request(
+            sourceUrl,
+            {},
+            { allowProxyFallback: true },
+          );
           originalJson = await originItemResult.json();
         } catch (e) {
           log.error(`fetch ${sourceUrl} error`, e);

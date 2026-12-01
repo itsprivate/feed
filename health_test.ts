@@ -27,6 +27,29 @@ Deno.test("sanitizeErrorForReport redacts bearer tokens and URL query params", (
   );
 });
 
+Deno.test("sanitizeErrorForReport redacts configured FETCH_PROXY_URL host, port, path, and case variants", () => {
+  const prev = Deno.env.get("FETCH_PROXY_URL");
+  Deno.env.set(
+    "FETCH_PROXY_URL",
+    "https://secret-proxy.example.test:8443/private-relay/",
+  );
+  try {
+    const err = new Error(
+      "connect failed to https://SECRET-PROXY.example.test:8443/private-relay/https/news.google.com/rss?a=1 (TLS host secret-proxy.example.test)",
+    );
+    const sanitized = sanitizeErrorForReport(err);
+    assertEquals(sanitized.toLowerCase().includes("secret-proxy.example.test"), false);
+    assertEquals(sanitized.toLowerCase().includes("private-relay"), false);
+    assertEquals(sanitized.includes("[redacted-proxy]"), true);
+  } finally {
+    if (prev === undefined) {
+      Deno.env.delete("FETCH_PROXY_URL");
+    } else {
+      Deno.env.set("FETCH_PROXY_URL", prev);
+    }
+  }
+});
+
 Deno.test("buildActiveSitesManifest includes www and active visible sites with canonical domains", () => {
   const mockConfig = {
     sites: {
