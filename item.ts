@@ -497,6 +497,10 @@ export default class Item<T> {
     if (externalUrl) {
       item.external_url = externalUrl;
     }
+    const rawUrl = this.getRawUrl();
+    if (rawUrl && rawUrl !== item.url) {
+      item._raw_url = rawUrl;
+    }
     return item;
   }
   getTitleTrimedSuffix(): string {

@@ -1657,13 +1657,12 @@
       "archive": false,
       "category": "News",
       "hide": false,
-      "deduplicate": "and",
       "related": [
         "reuters"
       ],
       "tags": [
         "news",
-        "source-sitemap-reuters"
+        "source-bluesky-reutersnew"
       ],
       "translations": {
         "zh-Hans": {
@@ -2648,7 +2647,7 @@
     {
       "id": "source-rss-yahoofinance",
       "api": {
-        "url": "https://finance.yahoo.com/rss/",
+        "url": "https://flipboard.com/@YahooFinance.rss",
         "name": "Yahoo Finance",
         "home_page_url": "https://finance.yahoo.com/"
       },
@@ -2657,12 +2656,16 @@
     {
       "id": "source-googleyahoofinance",
       "api": {
-        "url": "https://news.google.com/rss/search?q=yahoo+finance&hl=en-US&gl=US&ceid=US%3Aen",
+        "url": "https://news.google.com/rss/search?q=site%3Afinance.yahoo.com+when%3A1d&hl=en-US&gl=US&ceid=US%3Aen",
         "name": "Google News Yahoo Finance",
-        "home_page_url": "https://news.google.com/search?q=yahoo+finance&hl=en-US&gl=US&ceid=US%3Aen"
+        "home_page_url": "https://news.google.com/search?q=site%3Afinance.yahoo.com&hl=en-US&gl=US&ceid=US%3Aen"
       },
       "type": "googlenews",
       "rules": [
+        {
+          "type": "limit",
+          "value": "20"
+        },
         {
           "type": "equal",
           "key": "getHostname",
@@ -2767,21 +2770,17 @@
       ]
     },
     {
-      "id": "source-sitemap-reuters",
-      "type": "sitemap",
+      "id": "source-bluesky-reutersnew",
+      "type": "blueskylink",
       "api": {
-        "url": "https://www.reuters.com/arc/outboundfeeds/news-sitemap/?outputType=xml",
-        "name": "Reuters Sitemap",
-        "home_page_url": "https://www.reuters.com"
+        "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=reuters.com&limit=100&filter=posts_with_links",
+        "name": "Reuters Bluesky Newest",
+        "home_page_url": "https://bsky.app/profile/reuters.com"
       },
       "rules": [
         {
           "type": "limit",
           "value": "100"
-        },
-        {
-          "type": "deduplicate",
-          "value": "and"
         }
       ]
     },

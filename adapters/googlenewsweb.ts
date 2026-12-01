@@ -1,8 +1,6 @@
 import Item from "../item.ts";
 import { sha1 } from "../util.ts";
-import {
-  GoogleNewsWebArticle,
-} from "../sources/fetch-googlenews-web.ts";
+import { GoogleNewsWebArticle } from "../sources/fetch-googlenews-web.ts";
 export { type GoogleNewsWebArticle } from "../sources/fetch-googlenews-web.ts";
 
 export default class googlenewsweb extends Item<GoogleNewsWebArticle> {
@@ -16,7 +14,14 @@ export default class googlenewsweb extends Item<GoogleNewsWebArticle> {
   }
 
   override getUrl(): string {
+    if (this.originalItem._url) {
+      return this.originalItem._url;
+    }
     return this.originalItem.link;
+  }
+
+  override getRawUrl(): string | undefined {
+    return this.originalItem.link || undefined;
   }
 
   override getTitle(): string {
@@ -59,7 +64,16 @@ export default class googlenewsweb extends Item<GoogleNewsWebArticle> {
   override getRawItem() {
     const item = { ...this.originalItem };
     item._id = this.getId();
+    if (this.originalItem._url) {
+      item._url = this.originalItem._url;
+    }
     return item;
+  }
+
+  async setResolvedUrl(resolvedUrl: string): Promise<void> {
+    this.originalItem._url = resolvedUrl;
+    this._id = await sha1(resolvedUrl);
+    this.originalItem._id = this._id;
   }
 
   override async init(): Promise<void> {
@@ -67,6 +81,6 @@ export default class googlenewsweb extends Item<GoogleNewsWebArticle> {
       this._id = this.originalItem._id;
       return;
     }
-    this._id = await sha1(this.originalItem.link);
+    this._id = await sha1(this.getUrl());
   }
 }

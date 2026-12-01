@@ -29,6 +29,7 @@ import {
   parseItemIdentifierWithTime,
   readJSONFile,
   request,
+  tryToRemoveUnnecessaryParams,
   writeJSONFile,
 } from "../util.ts";
 import Item from "../item.ts";
@@ -45,6 +46,7 @@ import {
 } from "../reddit-auth.ts";
 import { fetchFromRedlib } from "../redlib.ts";
 import { fetchGoogleNewsWeb } from "../sources/fetch-googlenews-web.ts";
+import { resolveGoogleNewsUrls } from "../sources/resolve-googlenews-url.ts";
 import {
   sanitizeErrorForReport,
   sanitizeUrlForReport,
@@ -67,6 +69,7 @@ export default async function fetchSources(
   const currentKeysMap = new Map<string, Map<string, boolean>>();
   const currentRawKeysMap = new Map<string, Map<string, string[]>>();
   const targetSiteIdentifiersMap = new Map<string, string[]>();
+  const resolvedGoogleNewsUrlCache = new Map<string, string>();
   const now = new Date();
   const statChcedAt = now.toISOString();
   const checkedYear = now.getUTCFullYear();
@@ -671,6 +674,10 @@ export default async function fetchSources(
         }
       }
 
+      const isGoogleNewsSource =
+        sourceType === "googlenews" || sourceType === "googlenewsweb";
+      const candidatesForApi: Item<unknown>[] = [];
+
       for (const item of originalItems as Item<unknown>[]) {
         await item.init();
         // check if current raw already has one, delete others
@@ -713,53 +720,142 @@ export default async function fetchSources(
           );
 
           if (filterdItems.length > 0) {
-            // not exists
-            itemsToSaved.push(item);
-            log.debug(
-              `fetched raw data to ${item.getRawPath(
-                targetSiteIdentifiersMap.get(sourceId)!,
-                itemOrder,
-              )}`,
-            );
-            itemOrder++;
-            total++;
-            // add stat
-            const originalPublished = item.getOriginalPublishedDate();
-            const diff = now.getTime() - originalPublished.getTime();
-            if (diff < 12 * 60 * 60 * 1000) {
-              sourceStat.in_12++;
-            } else if (diff < 24 * 60 * 60 * 1000) {
-              sourceStat.in_24++;
-            } else if (diff < 48 * 60 * 60 * 1000) {
-              sourceStat.in_48++;
-            } else if (diff < 72 * 60 * 60 * 1000) {
-              sourceStat.in_72++;
+            if (isGoogleNewsSource) {
+              candidatesForApi.push(item);
             } else {
-              sourceStat.in_other++;
-            }
-
-            const itemCachedKeys = item.getCachedKeys();
-            // add keys to currentKeysMap, so we can check if current item is duplicated
-            for (const targetSiteIdentifier of targetSiteIdentifiers) {
-              const currentKeys = currentKeysMap.get(targetSiteIdentifier);
-              if (!currentKeys) {
-                currentKeysMap.set(targetSiteIdentifier, new Map());
+              // not exists
+              itemsToSaved.push(item);
+              log.debug(
+                `fetched raw data to ${item.getRawPath(
+                  targetSiteIdentifiersMap.get(sourceId)!,
+                  itemOrder,
+                )}`,
+              );
+              itemOrder++;
+              total++;
+              // add stat
+              const originalPublished = item.getOriginalPublishedDate();
+              const diff = now.getTime() - originalPublished.getTime();
+              if (diff < 12 * 60 * 60 * 1000) {
+                sourceStat.in_12++;
+              } else if (diff < 24 * 60 * 60 * 1000) {
+                sourceStat.in_24++;
+              } else if (diff < 48 * 60 * 60 * 1000) {
+                sourceStat.in_48++;
+              } else if (diff < 72 * 60 * 60 * 1000) {
+                sourceStat.in_72++;
+              } else {
+                sourceStat.in_other++;
               }
 
+              const itemCachedKeys = item.getCachedKeys();
+              // add keys to currentKeysMap, so we can check if current item is duplicated
+              for (const targetSiteIdentifier of targetSiteIdentifiers) {
+                const currentKeys = currentKeysMap.get(targetSiteIdentifier);
+                if (!currentKeys) {
+                  currentKeysMap.set(targetSiteIdentifier, new Map());
+                }
+
+                for (const itemCachedKey of itemCachedKeys) {
+                  currentKeysMap
+                    .get(targetSiteIdentifier)!
+                    .set(itemCachedKey, true);
+                }
+              }
               for (const itemCachedKey of itemCachedKeys) {
-                currentKeysMap
-                  .get(targetSiteIdentifier)!
-                  .set(itemCachedKey, true);
+                currentmergedKeysMap.set(itemCachedKey, true);
               }
-            }
-            for (const itemCachedKey of itemCachedKeys) {
-              currentmergedKeysMap.set(itemCachedKey, true);
             }
           } else {
             log.info(`remove item ${item.getUrl()} by rules`);
           }
         } else {
           log.debug(`${JSON.stringify(item.getCachedKeys())} exists, skip`);
+        }
+      }
+
+      if (isGoogleNewsSource && candidatesForApi.length > 0) {
+        const resolvedMap = await resolveGoogleNewsUrls(
+          candidatesForApi.map((item) => item.getUrl()),
+          { cache: resolvedGoogleNewsUrlCache },
+        );
+        const postResolveRules = rules.filter(
+          (rule) => rule.type !== "topRatio" && rule.type !== "limit",
+        );
+
+        for (const item of candidatesForApi) {
+          const resolvedUrl = resolvedMap.get(item.getUrl());
+          if (resolvedUrl) {
+            const cleanResolvedUrl = tryToRemoveUnnecessaryParams(resolvedUrl);
+            if (currentmergedKeysMap.has(cleanResolvedUrl)) {
+              log.info(
+                `skip resolved duplicate Google News item ${cleanResolvedUrl}`,
+              );
+              continue;
+            }
+            await (
+              item as unknown as {
+                setResolvedUrl(url: string): Promise<void>;
+              }
+            ).setResolvedUrl(resolvedUrl);
+
+            const postFiltered = filterByRules([item], postResolveRules);
+            if (postFiltered.length === 0) {
+              log.info(
+                `remove resolved Google News item ${item.getUrl()} by rules`,
+              );
+              continue;
+            }
+          }
+
+          if (
+            hasSameKeys(
+              currentmergedKeysMap,
+              item.getCachedKeys(),
+              deduplicate,
+            ).length > 0
+          ) {
+            continue;
+          }
+
+          itemsToSaved.push(item);
+          log.debug(
+            `fetched raw data to ${item.getRawPath(
+              targetSiteIdentifiersMap.get(sourceId)!,
+              itemOrder,
+            )}`,
+          );
+          itemOrder++;
+          total++;
+          const originalPublished = item.getOriginalPublishedDate();
+          const diff = now.getTime() - originalPublished.getTime();
+          if (diff < 12 * 60 * 60 * 1000) {
+            sourceStat.in_12++;
+          } else if (diff < 24 * 60 * 60 * 1000) {
+            sourceStat.in_24++;
+          } else if (diff < 48 * 60 * 60 * 1000) {
+            sourceStat.in_48++;
+          } else if (diff < 72 * 60 * 60 * 1000) {
+            sourceStat.in_72++;
+          } else {
+            sourceStat.in_other++;
+          }
+
+          const itemCachedKeys = item.getCachedKeys();
+          for (const targetSiteIdentifier of targetSiteIdentifiers) {
+            const currentKeys = currentKeysMap.get(targetSiteIdentifier);
+            if (!currentKeys) {
+              currentKeysMap.set(targetSiteIdentifier, new Map());
+            }
+            for (const itemCachedKey of itemCachedKeys) {
+              currentKeysMap
+                .get(targetSiteIdentifier)!
+                .set(itemCachedKey, true);
+            }
+          }
+          for (const itemCachedKey of itemCachedKeys) {
+            currentmergedKeysMap.set(itemCachedKey, true);
+          }
         }
       }
       sourceStat.count = total;
