@@ -1,3 +1,5 @@
+import type { RunHealthCollector } from "./health.ts";
+
 export interface Rule {
   type: string;
   key?: string;
@@ -59,6 +61,7 @@ export interface PageMeta {
 export interface RunOptions {
   siteIdentifiers: string[];
   config: Config;
+  health?: RunHealthCollector;
 }
 export interface ItemsToFeedOptions {
   isArchive?: boolean;

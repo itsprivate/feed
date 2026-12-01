@@ -22,6 +22,10 @@ temp-*
 /prod-public/
 /temp/
 /prod-temp/
+health-report.json
+prod-health-report.json
+patrol-worker/.dev.vars
+patrol-worker/.wrangler/
 # Logs
 logs
 *.log

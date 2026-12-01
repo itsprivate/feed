@@ -61,6 +61,7 @@ export default async function publishToPages() {
   });
   log.info("to be published sites:", siteIdentifiers);
   let index = 1;
+  const failedSites: string[] = [];
 
   for (const siteIdentifier of siteIdentifiers) {
     log.info(
@@ -75,7 +76,20 @@ export default async function publishToPages() {
     });
     const status = await p.status();
     log.info("publish status: ", status);
+    if (!status.success) {
+      log.error(
+        `publish failed for site ${siteIdentifier} (code=${status.code})`,
+      );
+      failedSites.push(siteIdentifier);
+    }
     index++;
+  }
+
+  if (failedSites.length > 0) {
+    log.error(
+      `Failed to publish ${failedSites.length} site(s): ${failedSites.join(", ")}`,
+    );
+    Deno.exit(1);
   }
 }
 

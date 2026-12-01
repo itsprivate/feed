@@ -2,7 +2,7 @@
   "nodeModulesDir": "auto",
   "lint": {
     "files": {
-      "exclude": ["workers-site/"]
+      "exclude": ["workers-site/", "patrol-worker/"]
     }
   },
   "fmt": {
@@ -12,6 +12,7 @@
         "public/",
         "example",
         "workers-site/",
+        "patrol-worker/",
         "d/",
         "assets-by-site",
         "assets-by-site-src",
@@ -32,6 +33,7 @@
         "public/",
         "example",
         "workers-site/",
+        "patrol-worker/",
         "assets-by-site",
         "assets-by-site-src",
         "current/",

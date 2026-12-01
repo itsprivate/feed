@@ -45,6 +45,11 @@ import {
 } from "../reddit-auth.ts";
 import { fetchFromRedlib } from "../redlib.ts";
 import { fetchGoogleNewsWeb } from "../sources/fetch-googlenews-web.ts";
+import {
+  sanitizeErrorForReport,
+  sanitizeUrlForReport,
+  type SourceHealthStatus,
+} from "../health.ts";
 export default async function fetchSources(
   options: RunOptions,
 ): Promise<{ postTasks: Task[] }> {
@@ -314,6 +319,26 @@ export default async function fetchSources(
       const sourceName = sourceApiConfig.name;
       log.info("sourceName", sourceName);
       const deduplicate = getDuplicatedRule(rules);
+      const sourceHealthKey = `${sourceId}::${sourceName}`;
+      const recordSourceHealth = (
+        status: SourceHealthStatus,
+        rawCount: number,
+        savedCount: number,
+        err?: unknown,
+      ) => {
+        if (!options.health) return;
+        options.health.sources.set(sourceHealthKey, {
+          key: sourceHealthKey,
+          sourceId,
+          sourceName,
+          url: sanitizeUrlForReport(sourceUrl),
+          sites: targetSiteIdentifiersMap.get(sourceId) ?? [],
+          status,
+          rawCount,
+          savedCount,
+          ...(err !== undefined ? { error: sanitizeErrorForReport(err) } : {}),
+        });
+      };
       const sourceStat: SourceStat = {
         raw_count: 0,
         filtered_count: 0,
@@ -346,7 +371,7 @@ export default async function fetchSources(
         } catch (e) {
           log.error(`fetch ${sourceUrl} failed`);
           log.error(e);
-          // TODO report
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       } else if (sourceType === "sitemap") {
@@ -359,7 +384,7 @@ export default async function fetchSources(
         } catch (e) {
           log.error(`fetch ${sourceUrl} failed`);
           log.error(e);
-          // TODO report
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       } else if (
@@ -369,7 +394,7 @@ export default async function fetchSources(
         sourceType === "thechinaproject" ||
         sourceType === "spectator"
       ) {
-        // continue
+        recordSourceHealth("skipped", 0, 0);
         continue;
         // mastondon
         const bearerToken = Deno.env.get("TWITTER_BEARER_TOKEN");
@@ -465,6 +490,7 @@ export default async function fetchSources(
         } catch (e) {
           log.error(`fetch bluesky ${sourceUrl} failed`);
           log.error(e);
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       } else if (sourceType === "ph") {
@@ -473,6 +499,7 @@ export default async function fetchSources(
           originalJson = await fetchPHData();
         } catch (e) {
           log.error(`fetch ph failed`, e);
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       } else if (sourceType === "googlenewsweb") {
@@ -482,6 +509,7 @@ export default async function fetchSources(
         } catch (e) {
           log.error(`fetch google news web ${sourceUrl} failed`);
           log.error(e);
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       } else if (sourceType === "reddit") {
@@ -528,6 +556,7 @@ export default async function fetchSources(
           }
         } catch (e) {
           log.error(`fetch reddit ${sourceUrl} error`, e);
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       } else {
@@ -536,6 +565,7 @@ export default async function fetchSources(
           originalJson = await originItemResult.json();
         } catch (e) {
           log.error(`fetch ${sourceUrl} error`, e);
+          recordSourceHealth("error", 0, 0, e);
           continue;
         }
       }
@@ -558,6 +588,15 @@ export default async function fetchSources(
           string,
           unknown
         >[];
+      }
+
+      if (!Array.isArray(originalItems)) {
+        const schemaErr = new Error(
+          `Expected array at itemsPath "${theItemsPath}" for ${sourceId} (${sourceName})`,
+        );
+        log.error(schemaErr.message);
+        recordSourceHealth("error", 0, 0, schemaErr);
+        continue;
       }
 
       log.info(
@@ -725,6 +764,7 @@ export default async function fetchSources(
       }
       sourceStat.count = total;
       sourceStat.unique_count = totalUniqued;
+      recordSourceHealth("ok", sourceStat.raw_count, sourceStat.count);
       log.info(`saved ${total} items by unique keys and second filter`);
       if (!currentSourceStatGroup.s[source.id]) {
         currentSourceStatGroup.s[source.id] = {};

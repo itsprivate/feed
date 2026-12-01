@@ -1,0 +1,19 @@
+{
+  "name": "buzzing-patrol",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8799",
+    "typecheck": "tsc --noEmit",
+    "test": "esbuild tests/patrol.test.ts --bundle --platform=node --format=esm --outfile=/tmp/buzzing-patrol-test.mjs && node /tmp/buzzing-patrol-test.mjs && rm -f /tmp/buzzing-patrol-test.mjs",
+    "deploy": "npm run typecheck && npm test && NODE_OPTIONS='--dns-result-order=ipv4first' wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261117.1",
+    "@types/node": "^22.13.14",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "wrangler": "^4.140.0"
+  }
+}

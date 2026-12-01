@@ -27,6 +27,7 @@ on:
       - main
     paths-ignore:
       - "**.md"
+      - "patrol-worker/**"
   # schedule:
   #   - cron: "*/20 * * * *"
 jobs:
@@ -90,6 +91,9 @@ jobs:
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
           IM_DEEPL_AUTH_KEY: ${{secrets.IM_DEEPL_AUTH_KEY}}
           IM_DEEPL_TOKEN: ${{secrets.IM_DEEPL_TOKEN}}
           AWS_DEFAULT_REGION: ${{secrets.AWS_DEFAULT_REGION}}
@@ -113,6 +117,20 @@ jobs:
           AWS_ENDPOINT: ${{secrets.AWS_ENDPOINT}}
           DUFS_URL: ${{secrets.DUFS_URL}}
           DUFS_SECRETS: ${{secrets.DUFS_SECRETS}}
+      - name: Upload health report to R2
+        if: always()
+        continue-on-error: true
+        run: |
+          if [ -f prod-health-report.json ]; then
+            aws s3 cp ./prod-health-report.json s3://feed/patrol/health-report.json \
+              --endpoint-url "$AWS_ENDPOINT" \
+              --content-type application/json
+          fi
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{secrets.AWS_DEFAULT_REGION}}
+          AWS_ENDPOINT: ${{secrets.AWS_ENDPOINT}}
       - name: upload temp folder to github action for debug
         uses: actions/upload-artifact@v4
         with:

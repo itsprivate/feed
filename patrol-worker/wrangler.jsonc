@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "buzzing-patrol",
+  "main": "src/index.ts",
+  "workers_dev": true,
+  "compatibility_date": "2026-11-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "r2_buckets": [
+    {
+      "binding": "FEED_BUCKET",
+      "bucket_name": "feed"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/30 * * * *"]
+  },
+  "vars": {
+    "ADMIN_EMAIL": "theowenyoung@gmail.com",
+    "FROM_EMAIL": "noreply@buzzing.cc",
+    "FROM_NAME": "Buzzing Patrol",
+    "GITHUB_REPO": "itsprivate/feed",
+    "GITHUB_WORKFLOW": "cron.yml",
+    "OPENROUTER_BASE_URL": "https://relay.owenyoung.com/openrouter.ai/api/v1",
+    "OPENROUTER_TRIAGE_MODELS": "openai/gpt-6-luna,deepseek/deepseek-v4.1-flash-1017",
+    "CRON_CONSECUTIVE_FAILURES": "2",
+    "CRON_SILENCE_HOURS": "2",
+    "CRON_STUCK_HOURS": "3.5",
+    "STALE_HOURS_INDEX": "6",
+    "STALE_HOURS_DEFAULT": "24",
+    "STALE_HOURS_SLOW": "96",
+    "SOURCE_ERROR_CONFIRM_RUNS": "2",
+    "REPORT_STALE_HOURS": "3"
+  }
+}

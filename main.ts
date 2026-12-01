@@ -6,8 +6,14 @@ import {
   getGenConfig,
   isDebug,
   isDev,
+  writeJSONFile,
   writeTextFile,
 } from "./util.ts";
+import {
+  createRunHealthCollector,
+  finalizeHealthReport,
+  getHealthReportFilePath,
+} from "./health.ts";
 import fetchSources from "./workflows/1-fetch-sources.ts";
 import formatItems from "./workflows/2-format-items.ts";
 import translateItems from "./workflows/3-translate-items.ts";
@@ -88,11 +94,23 @@ export default async function main() {
   });
   log.info("sites: ", siteIdentifiers, "with stage:", stage);
 
-  const runOptions: RunOptions = { siteIdentifiers: siteIdentifiers, config };
+  const healthCollector = createRunHealthCollector();
+  const shouldWriteHealthReport =
+    (!sites || sites.length === 0) &&
+    (stage.includes("fetch") || stage.includes("translate"));
+  const runOptions: RunOptions = {
+    siteIdentifiers: siteIdentifiers,
+    config,
+    health: healthCollector,
+  };
   let allPostTasks: Task[] = [];
+  let currentStage: string | null = null;
+  let failedStage: string | null = null;
+  let caughtError: unknown = null;
   try {
     // 1. fetch sources
     if (stage.includes("fetch")) {
+      currentStage = "fetch";
       const { postTasks } = await fetchSources(runOptions);
       if (postTasks && Array.isArray(postTasks) && postTasks.length > 0) {
         allPostTasks = allPostTasks.concat(postTasks);
@@ -103,6 +121,7 @@ export default async function main() {
 
     // 2. format sources
     if (stage.includes("format")) {
+      currentStage = "format";
       await formatItems(runOptions);
     } else {
       log.info("skip format stage");
@@ -110,6 +129,7 @@ export default async function main() {
 
     // 3. translate formated items
     if (stage.includes("translate")) {
+      currentStage = "translate";
       await translateItems(runOptions);
     } else {
       log.info("skip translate stage");
@@ -117,6 +137,7 @@ export default async function main() {
 
     // 4. build_items
     if (stage.includes("build_current")) {
+      currentStage = "build_current";
       await buildCurrent(runOptions);
     } else {
       log.info("skip build_current stage");
@@ -132,12 +153,16 @@ export default async function main() {
 
     // 6. build site
     if (stage.includes("build_site")) {
+      currentStage = "build_site";
       log.info(`start build site`);
       await buildSite(runOptions);
     } else {
       log.info("skip build_site stage");
     }
+    currentStage = null;
   } catch (e) {
+    failedStage = currentStage ?? "unknown";
+    caughtError = e;
     throw e;
   } finally {
     // must run post tasks
@@ -148,6 +173,21 @@ export default async function main() {
         }
       }
       log.info(`run ${allPostTasks.length} post tasks success`);
+    }
+    if (shouldWriteHealthReport) {
+      try {
+        const report = finalizeHealthReport({
+          collector: healthCollector,
+          config,
+          failedStage,
+          error: caughtError,
+        });
+        const reportPath = getHealthReportFilePath();
+        await writeJSONFile(reportPath, report);
+        log.info(`wrote pipeline health report to ${reportPath} (status=${report.status})`);
+      } catch (reportErr) {
+        log.warn("failed to write health report:", reportErr);
+      }
     }
   }
 
