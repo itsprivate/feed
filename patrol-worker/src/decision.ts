@@ -4,6 +4,7 @@ import type {
   PatrolSnapshot,
   PatrolState,
   PipelineHealthReport,
+  SiteCheckResult,
 } from "./types";
 
 // Cron ticks every 30 minutes, so a 90-minute burst cooldown suppresses 3 ticks
@@ -18,7 +19,21 @@ export function createEmptyPatrolState(): PatrolState {
     lastAlertedKeys: [],
     lastSeenReportAt: null,
     sourceStreaks: {},
+    siteDownStreaks: {},
   };
+}
+
+function parseStreakMap(raw: unknown): Record<string, number> {
+  const map: Record<string, number> = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const n = Number(v);
+      if (k.trim() && Number.isFinite(n) && n > 0) {
+        map[k] = Math.trunc(n);
+      }
+    }
+  }
+  return map;
 }
 
 export function parsePatrolState(raw: unknown): PatrolState {
@@ -39,21 +54,39 @@ export function parsePatrolState(raw: unknown): PatrolState {
     typeof obj.lastSeenReportAt === "string" && obj.lastSeenReportAt.trim()
       ? obj.lastSeenReportAt.trim()
       : null;
-  const sourceStreaks: Record<string, number> = {};
-  if (obj.sourceStreaks && typeof obj.sourceStreaks === "object" && !Array.isArray(obj.sourceStreaks)) {
-    for (const [k, v] of Object.entries(obj.sourceStreaks as Record<string, unknown>)) {
-      const n = Number(v);
-      if (k.trim() && Number.isFinite(n) && n > 0) {
-        sourceStreaks[k] = Math.trunc(n);
-      }
-    }
-  }
   return {
     lastAlertedAt,
     lastAlertedKeys,
     lastSeenReportAt,
-    sourceStreaks,
+    sourceStreaks: parseStreakMap(obj.sourceStreaks),
+    siteDownStreaks: parseStreakMap(obj.siteDownStreaks),
   };
+}
+
+/**
+ * Updates per-site consecutive down/empty streaks so a single-tick Cloudflare POP
+ * or origin blip does not immediately page the admin.
+ */
+export function updateSiteDownStreaks(
+  prevState: PatrolState,
+  siteResults: readonly SiteCheckResult[],
+): {
+  changed: boolean;
+  siteDownStreaks: Record<string, number>;
+} {
+  const prev = prevState.siteDownStreaks ?? {};
+  const next: Record<string, number> = {};
+  for (const site of siteResults) {
+    if (site.issueType === "down" || site.issueType === "empty") {
+      next[site.id] = (prev[site.id] ?? 0) + 1;
+    }
+  }
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  const changed =
+    prevKeys.length !== nextKeys.length ||
+    nextKeys.some((k) => prev[k] !== next[k]);
+  return { changed, siteDownStreaks: next };
 }
 
 /**

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { summarizeFeed } from "../src/checks";
+import { checkSite, summarizeFeed } from "../src/checks";
 import {
   buildAnomalyKeys,
   createEmptyPatrolState,
   decidePatrolAlert,
   selectConfirmedBrokenSources,
+  updateSiteDownStreaks,
   updateSourceStreaks,
 } from "../src/decision";
 import { runPatrol } from "../src/patrol";
@@ -233,6 +234,90 @@ async function main() {
     assert.ok(r.snapshot.anomalyKeys.includes("cron:silent"));
     const raw = bucket.store.get("patrol/state.json");
     if (raw) assert.equal(JSON.parse(raw).lastAlertedAt, null);
+  });
+
+  await test("checkSite: timeout during body read retries and reports real timeout error (not invalid JSON)", async () => {
+    const bucket = new MemoryBucket();
+    const env = makeEnv(bucket, []);
+    const site = { id: "bloombergnew", feedUrl: "https://bbg.buzzing.cc/feed.json", tier: "default" as const, externallyPublished: true, sources: [] };
+    let calls = 0;
+    const urls: string[] = [];
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      calls++;
+      urls.push(String(input));
+      return {
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        },
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const res = await checkSite(env, site, NOW.getTime(), fetchFn, { retryDelayMs: 0 });
+    assert.equal(calls, 2);
+    assert.notEqual(urls[0], urls[1]);
+    assert.equal(res.issueType, "down");
+    assert.equal(res.error, "The operation was aborted due to timeout");
+  });
+
+  await test("checkSite: truncated JSON on attempt 0 retries and recovers on attempt 1", async () => {
+    const bucket = new MemoryBucket();
+    const env = makeEnv(bucket, []);
+    const site = { id: "bloombergnew", feedUrl: "https://bbg.buzzing.cc/feed.json", tier: "default" as const, externallyPublished: true, sources: [] };
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response('{"items":[{"date_published":"2026-11-30', { status: 200 });
+      }
+      return new Response(JSON.stringify({ _latest_build_time: hoursAgo(0.1), items: [{ date_published: hoursAgo(0.1) }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const res = await checkSite(env, site, NOW.getTime(), fetchFn, { retryDelayMs: 0 });
+    assert.equal(calls, 2);
+    assert.equal(res.ok, true);
+    assert.equal(res.issueType, "ok");
+  });
+
+  await test("e2e: single-tick transient site:down records streak without alerting, alerts only on 2nd consecutive tick", async () => {
+    const bucket = new MemoryBucket();
+    bucket.store.set("patrol/health-report.json", JSON.stringify(makeReport({ sources: [] })));
+    const sent: Array<{ subject: string; text: string }> = [];
+    const env = makeEnv(bucket, sent);
+    const downFetch = makeFetch({ runs: [{ conclusion: "success", ageH: 0.2 }], feedAgeH: { www: 0.3, china: 0.5 } });
+
+    // Tick 1: reutersnew returns 404 (down) -> streak=1, no email yet, state persisted
+    const r1 = await runPatrol(env, {}, { fetchFn: downFetch, now: NOW, retryDelayMs: 0 });
+    assert.equal(r1.sent, false);
+    assert.equal(r1.snapshot.healthy, true);
+    assert.equal(r1.snapshot.siteSummary.downSites.length, 0);
+    assert.deepEqual(r1.snapshot.siteSummary.pendingDownSites?.map((s) => s.id), ["reutersnew"]);
+    const state1 = JSON.parse(bucket.store.get("patrol/state.json")!);
+    assert.deepEqual(state1.siteDownStreaks, { reutersnew: 1 });
+
+    // Dry-run status check still exposes live failure immediately
+    const dry = await runPatrol(env, { dryRun: true }, { fetchFn: downFetch, now: NOW, retryDelayMs: 0 });
+    assert.equal(dry.snapshot.healthy, false);
+    assert.deepEqual(dry.snapshot.siteSummary.downSites.map((s) => s.id), ["reutersnew"]);
+
+    // Tick 2: still down -> streak=2, confirmed and emailed
+    const r2 = await runPatrol(env, {}, { fetchFn: downFetch, now: new Date(NOW.getTime() + 30 * 60_000), retryDelayMs: 0 });
+    assert.equal(r2.sent, true);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(r2.snapshot.anomalyKeys, ["site:down:reutersnew"]);
+    const state2 = JSON.parse(bucket.store.get("patrol/state.json")!);
+    assert.deepEqual(state2.siteDownStreaks, { reutersnew: 2 });
+
+    // Tick 3: recovered -> streaks & alert state clear
+    const okFetch = makeFetch({ runs: [{ conclusion: "success", ageH: 0.2 }], feedAgeH: { www: 0.3, china: 0.5, reutersnew: 0.5 } });
+    const r3 = await runPatrol(env, {}, { fetchFn: okFetch, now: new Date(NOW.getTime() + 60 * 60_000), retryDelayMs: 0 });
+    assert.equal(r3.snapshot.healthy, true);
+    assert.equal(r3.sent, false);
+    const state3 = JSON.parse(bucket.store.get("patrol/state.json")!);
+    assert.deepEqual(state3.siteDownStreaks, {});
+    assert.deepEqual(state3.lastAlertedKeys, []);
+    assert.equal(updateSiteDownStreaks(state3, []).changed, false);
   });
 
   console.log(`\n${passed} passed`);

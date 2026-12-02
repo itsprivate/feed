@@ -3,7 +3,7 @@ import type { AiDiagnosis, Env, PatrolSnapshot } from "./types";
 const DEFAULT_BASE_URL = "https://relay.owenyoung.com/openrouter.ai/api/v1";
 const DEFAULT_MODELS = ["openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1017"];
 
-const SYSTEM_PROMPT = `你是 buzzing.cc 的值班 SRE。buzzing.cc 是一个 Deno 静态站点生成器：GitHub Actions (cron.yml，每约 16 分钟由 repository_dispatch 触发) 依次执行 抓取(fetch) → 格式化(format) → 翻译(translate, 通过 OpenRouter LLM) → build_current → 上传缓存到 R2 → 构建并发布 ~30 个子站到 Cloudflare Pages。
+const SYSTEM_PROMPT = `你是 buzzing.cc 的值班 SRE。buzzing.cc 是一个 Deno 静态站点生成器：GitHub Actions (cron.yml，每约 16 分钟由 repository_dispatch 触发) 依次执行 抓取(fetch) → 格式化(format) → 翻译(translate, 通过 OpenRouter LLM) → build_current → 上传缓存到 R2 → 构建并发布 ~30 个子站到 Cloudflare Pages。注意：externallyPublished 为 true 的站点（如 axios、bloombergnew）不在 Cloudflare Pages 上，而是通过外部流水线（tonormal/build）部署到独立自建 Caddy VPS；若仅有这些站点同时超时或异常，优先排查该 VPS 源站或 Cloudflare 回源链路。
 根据给定的结构化巡检快照，判断最可能的根因，并给出具体可执行的修复步骤。只依据快照中的证据，不要编造。
 只返回 JSON：{"summary":"一句话概括","likelyRootCause":"最可能根因（2-3 句）","suggestedActions":["步骤1","步骤2","步骤3"]}，使用简体中文。`;
 
@@ -12,8 +12,18 @@ function compactSnapshot(s: PatrolSnapshot): unknown {
     anomalyKeys: s.anomalyKeys,
     githubCron: s.githubCron,
     report: s.reportStatus,
-    downSites: s.siteSummary.downSites.map((x) => ({ id: x.id, http: x.httpStatus, error: x.error })),
-    staleSites: s.siteSummary.staleSites.map((x) => ({ id: x.id, ageHours: x.ageHours, threshold: x.thresholdHours })),
+    downSites: s.siteSummary.downSites.map((x) => ({
+      id: x.id,
+      externallyPublished: x.externallyPublished,
+      http: x.httpStatus,
+      error: x.error,
+    })),
+    staleSites: s.siteSummary.staleSites.map((x) => ({
+      id: x.id,
+      externallyPublished: x.externallyPublished,
+      ageHours: x.ageHours,
+      threshold: x.thresholdHours,
+    })),
     brokenSources: s.brokenSources.map((x) => ({ source: x.key, sites: x.sites, streak: x.streak, error: x.error })),
   };
 }

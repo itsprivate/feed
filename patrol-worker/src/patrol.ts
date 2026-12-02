@@ -13,6 +13,7 @@ import {
   MAX_STATE_KEYS,
   parsePatrolState,
   selectConfirmedBrokenSources,
+  updateSiteDownStreaks,
   updateSourceStreaks,
 } from "./decision";
 import { buildAlertEmail, sendAlertEmail } from "./mailer";
@@ -21,6 +22,7 @@ import type { Env, PatrolRunResult, PatrolSnapshot, PatrolState } from "./types"
 export interface PatrolDeps {
   fetchFn?: typeof fetch;
   now?: Date;
+  retryDelayMs?: number;
 }
 
 async function readState(env: Env): Promise<PatrolState> {
@@ -54,7 +56,9 @@ export async function runPatrol(
   ]);
 
   const activeSites = report && report.activeSites.length > 0 ? report.activeSites : FALLBACK_ACTIVE_SITES;
-  const siteResults = await checkSites(env, activeSites, nowMs, fetchFn);
+  const siteResults = await checkSites(env, activeSites, nowMs, fetchFn, 4, {
+    retryDelayMs: deps.retryDelayMs,
+  });
 
   const streakUpdate = updateSourceStreaks(prevState, report);
   const brokenSources = selectConfirmedBrokenSources(
@@ -62,6 +66,9 @@ export async function runPatrol(
     streakUpdate.sourceStreaks,
     numEnv(env.SOURCE_ERROR_CONFIRM_RUNS, 2),
   );
+  const siteStreakUpdate = updateSiteDownStreaks(prevState, siteResults);
+  // Manual dry-run/force checks show live down sites immediately; scheduled alerts confirm across runs.
+  const siteDownConfirmRuns = options.dryRun || options.force ? 1 : numEnv(env.SITE_DOWN_CONFIRM_RUNS, 2);
 
   const reportAgeHours = report
     ? Math.round(Math.max(0, (nowMs - Date.parse(report.generatedAt)) / 3_600_000) * 10) / 10
@@ -78,9 +85,18 @@ export async function runPatrol(
     translate: report?.translate ?? null,
   };
 
+  const rawDownSites = siteResults.filter((s) => s.issueType === "down" || s.issueType === "empty");
+  const confirmedDownSites = rawDownSites.filter(
+    (s) => (siteStreakUpdate.siteDownStreaks[s.id] ?? 0) >= siteDownConfirmRuns,
+  );
+  const pendingDownSites = rawDownSites.filter(
+    (s) => (siteStreakUpdate.siteDownStreaks[s.id] ?? 0) < siteDownConfirmRuns,
+  );
+
   const siteSummary: PatrolSnapshot["siteSummary"] = {
     checkedTotal: siteResults.length,
-    downSites: siteResults.filter((s) => s.issueType === "down" || s.issueType === "empty"),
+    downSites: confirmedDownSites,
+    ...(pendingDownSites.length > 0 ? { pendingDownSites } : {}),
     staleSites: siteResults.filter((s) => s.issueType === "stale"),
   };
 
@@ -122,8 +138,9 @@ export async function runPatrol(
     ...prevState,
     lastSeenReportAt: streakUpdate.lastSeenReportAt,
     sourceStreaks: streakUpdate.sourceStreaks,
+    siteDownStreaks: siteStreakUpdate.siteDownStreaks,
   };
-  let stateChanged = streakUpdate.changed;
+  let stateChanged = streakUpdate.changed || siteStreakUpdate.changed;
 
   if (decision.shouldClearAlertState) {
     nextState = { ...nextState, lastAlertedAt: null, lastAlertedKeys: [] };

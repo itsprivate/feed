@@ -211,13 +211,19 @@ export function summarizeFeed(feed: unknown): {
   };
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function checkSite(
   env: Env,
   site: ActiveSiteManifestEntry,
   nowMs: number,
   fetchFn: typeof fetch = fetch,
+  options?: { retryDelayMs?: number },
 ): Promise<SiteCheckResult> {
   const thresholdHours = staleThresholdHours(env, site.tier);
+  const retryDelayMs = options?.retryDelayMs ?? 1_500;
   const base: SiteCheckResult = {
     id: site.id,
     feedUrl: site.feedUrl,
@@ -236,8 +242,11 @@ export async function checkSite(
 
   let lastErr = "";
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0 && retryDelayMs > 0) {
+      await sleep(retryDelayMs);
+    }
     try {
-      const url = `${site.feedUrl}${site.feedUrl.includes("?") ? "&" : "?"}patrol=${Math.floor(nowMs / 60_000)}`;
+      const url = `${site.feedUrl}${site.feedUrl.includes("?") ? "&" : "?"}patrol=${Math.floor(nowMs / 60_000)}-${attempt}`;
       const res = await fetchFn(url, {
         headers: { "User-Agent": "buzzing-patrol/1.0", Accept: "application/json" },
         signal: AbortSignal.timeout(20_000),
@@ -249,12 +258,16 @@ export async function checkSite(
         if (res.status < 500) break;
         continue;
       }
+      // Read body text first so timeout/stream-abort errors bubble to the outer catch
+      // instead of being misreported as invalid JSON.
+      const bodyText = await res.text();
       let feed: unknown;
       try {
-        feed = await res.json();
+        feed = JSON.parse(bodyText);
       } catch {
+        // A truncated HTTP/2 stream can also surface as a JSON SyntaxError, so allow retry.
         lastErr = "feed.json 不是合法 JSON";
-        break;
+        continue;
       }
       const summary = summarizeFeed(feed);
       feed = null;
@@ -284,18 +297,19 @@ export async function checkSites(
   nowMs: number,
   fetchFn: typeof fetch = fetch,
   concurrency = 4,
+  options?: { retryDelayMs?: number },
 ): Promise<SiteCheckResult[]> {
   // Large index feed (~4 MB) is checked alone to keep isolate memory low.
   const index = sites.filter((s) => s.tier === "index");
   const rest = sites.filter((s) => s.tier !== "index");
   const results: SiteCheckResult[] = [];
-  for (const s of index) results.push(await checkSite(env, s, nowMs, fetchFn));
+  for (const s of index) results.push(await checkSite(env, s, nowMs, fetchFn, options));
 
   let cursor = 0;
   const workers = Array.from({ length: Math.min(concurrency, rest.length) }, async () => {
     while (cursor < rest.length) {
       const s = rest[cursor++];
-      results.push(await checkSite(env, s, nowMs, fetchFn));
+      results.push(await checkSite(env, s, nowMs, fetchFn, options));
     }
   });
   await Promise.all(workers);

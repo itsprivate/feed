@@ -17,6 +17,7 @@ export interface Env {
   STALE_HOURS_DEFAULT?: string;
   STALE_HOURS_SLOW?: string;
   SOURCE_ERROR_CONFIRM_RUNS?: string;
+  SITE_DOWN_CONFIRM_RUNS?: string;
   REPORT_STALE_HOURS?: string;
 
   /** Secrets set via `wrangler secret put` */
@@ -76,6 +77,8 @@ export interface PatrolState {
   lastSeenReportAt: string | null;
   /** Consecutive distinct health-reports where a source errored or returned 0 raw items */
   sourceStreaks: Record<string, number>;
+  /** Consecutive patrol runs where a site was down or empty */
+  siteDownStreaks: Record<string, number>;
 }
 
 export interface GitHubCronCheckResult {
@@ -139,6 +142,7 @@ export interface PatrolSnapshot {
   siteSummary: {
     checkedTotal: number;
     downSites: SiteCheckResult[];
+    pendingDownSites?: SiteCheckResult[];
     staleSites: SiteCheckResult[];
   };
   brokenSources: ConfirmedBrokenSource[];
