@@ -345,3 +345,68 @@ Deno.test("requestWithOptions does not retry or proxy non-idempotent POST reques
   );
   assertEquals(callCount, 1);
 });
+
+Deno.test("requestWithOptions uses proxy first when preferProxy is true and falls back to direct when proxy fails", async () => {
+  const seenUrls: string[] = [];
+  const fakeFetch: typeof fetch = (input) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.startsWith("https://proxy.example.test/")) {
+      return Promise.resolve(
+        new Response("<html>proxied</html>", { status: 200 }),
+      );
+    }
+    return Promise.resolve(
+      new Response("<html>direct</html>", { status: 200 }),
+    );
+  };
+
+  const res = await requestWithOptions(
+    "https://news.google.com/topics/CHINA?hl=en-US",
+    {},
+    {
+      fetchFn: fakeFetch,
+      sleepFn: noopSleep,
+      proxyBaseUrl: "https://proxy.example.test",
+      allowProxyFallback: true,
+      preferProxy: true,
+      googleCookie: "",
+    },
+  );
+  assertEquals(await res.text(), "<html>proxied</html>");
+  assertEquals(res.url, "https://news.google.com/topics/CHINA?hl=en-US");
+  assertEquals(seenUrls, [
+    "https://proxy.example.test/https/news.google.com/topics/CHINA?hl=en-US",
+  ]);
+
+  // When proxy transport errors, falls back to direct fetch without retrying proxy again
+  const fallbackUrls: string[] = [];
+  const flakyProxyFetch: typeof fetch = (input) => {
+    const url = String(input);
+    fallbackUrls.push(url);
+    if (url.startsWith("https://proxy.example.test/")) {
+      return Promise.reject(new TypeError("proxy unreachable"));
+    }
+    return Promise.resolve(
+      new Response("<html>direct-ok</html>", { status: 200 }),
+    );
+  };
+
+  const res2 = await requestWithOptions(
+    "https://news.google.com/topics/CHINA?hl=en-US",
+    {},
+    {
+      fetchFn: flakyProxyFetch,
+      sleepFn: noopSleep,
+      proxyBaseUrl: "https://proxy.example.test",
+      allowProxyFallback: true,
+      preferProxy: true,
+      googleCookie: "",
+    },
+  );
+  assertEquals(await res2.text(), "<html>direct-ok</html>");
+  assertEquals(fallbackUrls, [
+    "https://proxy.example.test/https/news.google.com/topics/CHINA?hl=en-US",
+    "https://news.google.com/topics/CHINA?hl=en-US",
+  ]);
+});

@@ -58,6 +58,7 @@ export interface RequestOptions {
   sleepFn?: (ms: number) => Promise<void>;
   proxyBaseUrl?: string;
   allowProxyFallback?: boolean;
+  preferProxy?: boolean;
   timeoutMs?: number;
   directRetryDelaysMs?: number[];
   proxyRetryDelayMs?: number;
@@ -239,6 +240,7 @@ export async function requestWithOptions(
     options.proxyBaseUrl ?? Deno.env.get("FETCH_PROXY_URL") ?? ""
   ).trim();
   const allowProxyFallback = options.allowProxyFallback ?? false;
+  const preferProxy = options.preferProxy ?? false;
 
   const headers = new Headers(init.headers);
   headers.set(
@@ -276,27 +278,7 @@ export async function requestWithOptions(
     headers,
   };
 
-  let response = await fetchWithTimeout(url, baseInit, fetchFn, timeoutMs);
-  if (response.ok) {
-    return response;
-  }
-
-  let lastStatus = response.status;
-  let retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-  await response.body?.cancel().catch(() => {});
-
-  if (!isIdempotent || !RETRYABLE_HTTP_STATUSES.has(lastStatus)) {
-    throw new Error(`Request failed: ${url}, ${lastStatus}`);
-  }
-
-  // Prefer falling back to the secret-configured HTTP proxy (different egress IP)
-  // for opted-in feed source fetches before spending retries on a rate-limited runner IP.
-  if (allowProxyFallback && canUseFetchProxy(url, proxyBaseUrl)) {
-    log.warn(
-      `Direct fetch got HTTP ${lastStatus} for ${
-        stripQueryForLog(url)
-      }; falling back to configured fetch proxy`,
-    );
+  const tryProxyFetch = async (): Promise<Response | null> => {
     try {
       let proxyResponse = await fetchViaProxy(
         url,
@@ -315,7 +297,7 @@ export async function requestWithOptions(
       );
       await proxyResponse.body?.cancel().catch(() => {});
 
-      if (RETRYABLE_HTTP_STATUSES.has(proxyStatus)) {
+      if (isIdempotent && RETRYABLE_HTTP_STATUSES.has(proxyStatus)) {
         await sleepFn(proxyRetryAfterMs ?? proxyRetryDelayMs);
         proxyResponse = await fetchViaProxy(
           url,
@@ -328,16 +310,16 @@ export async function requestWithOptions(
         if (proxyResponse.ok) {
           return proxyResponse;
         }
-        lastStatus = proxyResponse.status;
+        const finalProxyStatus = proxyResponse.status;
         await proxyResponse.body?.cancel().catch(() => {});
-        throw new Error(`Request failed: ${url}, ${lastStatus}`);
+        throw new Error(`Request failed: ${url}, ${finalProxyStatus}`);
       }
       if (proxyStatus === 502 || proxyStatus === 504) {
         throw new Error(`Proxy gateway error (${proxyStatus}): ${url}`);
       }
       throw new Error(`Request failed: ${url}, ${proxyStatus}`);
     } catch (proxyErr) {
-      // Only fall through to direct retries if the proxy transport itself errored;
+      // Only fall through to direct fetch if the proxy transport itself errored;
       // if the proxy returned an upstream HTTP error, surface it directly.
       if (
         proxyErr instanceof Error &&
@@ -348,8 +330,50 @@ export async function requestWithOptions(
       log.warn(
         `Configured fetch proxy unavailable for ${
           stripQueryForLog(url)
-        }; retrying direct fetch`,
+        }; falling back to direct fetch`,
       );
+      return null;
+    }
+  };
+
+  let proxyAttempted = false;
+  if (
+    preferProxy && allowProxyFallback && canUseFetchProxy(url, proxyBaseUrl)
+  ) {
+    proxyAttempted = true;
+    const proxyResponse = await tryProxyFetch();
+    if (proxyResponse) {
+      return proxyResponse;
+    }
+  }
+
+  let response = await fetchWithTimeout(url, baseInit, fetchFn, timeoutMs);
+  if (response.ok) {
+    return response;
+  }
+
+  let lastStatus = response.status;
+  let retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+  await response.body?.cancel().catch(() => {});
+
+  if (!isIdempotent || !RETRYABLE_HTTP_STATUSES.has(lastStatus)) {
+    throw new Error(`Request failed: ${url}, ${lastStatus}`);
+  }
+
+  // Prefer falling back to the secret-configured HTTP proxy (different egress IP)
+  // for opted-in feed source fetches before spending retries on a rate-limited runner IP.
+  if (
+    !proxyAttempted && allowProxyFallback &&
+    canUseFetchProxy(url, proxyBaseUrl)
+  ) {
+    log.warn(
+      `Direct fetch got HTTP ${lastStatus} for ${
+        stripQueryForLog(url)
+      }; falling back to configured fetch proxy`,
+    );
+    const proxyResponse = await tryProxyFetch();
+    if (proxyResponse) {
+      return proxyResponse;
     }
   }
 
